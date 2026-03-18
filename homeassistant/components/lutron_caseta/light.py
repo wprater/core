@@ -1,5 +1,6 @@
 """Support for Lutron Caseta lights."""
 
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Any
 
@@ -23,6 +24,7 @@ from homeassistant.components.light import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddConfigEntryEntitiesCallback
+from homeassistant.helpers.restore_state import ExtraStoredData, RestoreEntity
 
 from .const import (
     DEVICE_TYPE_COLOR_TUNE,
@@ -63,6 +65,22 @@ def to_hass_level(level):
     return int((level * 255) // 100)
 
 
+@dataclass
+class LutronCasetaLightExtraStoredData(ExtraStoredData):
+    """Extra stored data for a Lutron Caseta light."""
+
+    last_brightness: int | None
+
+    def as_dict(self) -> dict[str, Any]:
+        """Return a dict representation of the extra data."""
+        return {"last_brightness": self.last_brightness}
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> "LutronCasetaLightExtraStoredData":
+        """Initialize from a dict."""
+        return cls(last_brightness=data.get("last_brightness"))
+
+
 async def async_setup_entry(
     hass: HomeAssistant,
     config_entry: ConfigEntry,
@@ -81,7 +99,7 @@ async def async_setup_entry(
     )
 
 
-class LutronCasetaLight(LutronCasetaUpdatableEntity, LightEntity):
+class LutronCasetaLight(LutronCasetaUpdatableEntity, LightEntity, RestoreEntity):
     """Representation of a Lutron Light, including dimmable, white tune, and spectrum tune."""
 
     _attr_supported_features = LightEntityFeature.TRANSITION
@@ -111,6 +129,7 @@ class LutronCasetaLight(LutronCasetaUpdatableEntity, LightEntity):
             DEVICE_TYPE_SPECTRUM_TUNE,
             DEVICE_TYPE_COLOR_TUNE,
         )
+        self._last_brightness: int | None = None
 
     def _get_min_color_temp_kelvin(self, light: dict[str, Any]) -> int:
         """Return minimum supported color temperature.
@@ -140,6 +159,29 @@ class LutronCasetaLight(LutronCasetaUpdatableEntity, LightEntity):
     def brightness(self) -> int:
         """Return the brightness of the light."""
         return to_hass_level(self._device["current_state"])
+
+    @property
+    def extra_restore_state_data(self) -> LutronCasetaLightExtraStoredData:
+        """Return Lutron Caseta light specific state data to be restored."""
+        return LutronCasetaLightExtraStoredData(self._last_brightness)
+
+    def _handle_bridge_update(self) -> None:
+        """Handle updated data from the bridge and cache last known brightness."""
+        if (level := self._device["current_state"]) > 0:
+            self._last_brightness = to_hass_level(level)
+        super()._handle_bridge_update()
+
+    async def async_added_to_hass(self) -> None:
+        """Restore last brightness on restart."""
+        await super().async_added_to_hass()
+
+        # Seed from current device state if the light is already on
+        if (level := self._device["current_state"]) > 0:
+            self._last_brightness = to_hass_level(level)
+        elif extra_data := await self.async_get_last_extra_data():
+            self._last_brightness = LutronCasetaLightExtraStoredData.from_dict(
+                extra_data.as_dict()
+            ).last_brightness
 
     async def _async_set_brightness(
         self, brightness: int | None, color_value: LutronColorMode | None, **kwargs: Any
@@ -186,9 +228,11 @@ class LutronCasetaLight(LutronCasetaUpdatableEntity, LightEntity):
         elif kelvin_color is not None:
             color = WarmCoolColorValue(kelvin_color)
 
-        # if user is pressing on button nothing is set, so set brightness to 255
+        # Use last known brightness (last observed level, whether set via HA or
+        # by physically adjusting the dimmer) when no brightness is specified,
+        # falling back to full brightness if no prior level is available.
         if color is None and brightness is None:
-            brightness = 255
+            brightness = self._last_brightness or 255
 
         await self._async_set_brightness(brightness, color, **kwargs)
 

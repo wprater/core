@@ -346,7 +346,7 @@ class MockBridge:
     def tap_button(self, button_id: str):
         """Mock a button press and release message for the given button ID."""
 
-    async def set_value(self, device_id: str, value: int) -> None:
+    async def set_value(self, device_id: str, value: int, **kwargs: Any) -> None:
         """Mock setting a device value."""
         if device_id in self.devices:
             self.devices[device_id]["current_state"] = value
